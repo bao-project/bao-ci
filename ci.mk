@@ -379,4 +379,84 @@ endef
 
 #############################################################################
 
+# Change planning
+# Builds and tests only what a change touches. plan.py works out the builds
+# and the platforms to test from the files that differ from BASE; a CI
+# workflow lays out its jobs from the same plan.
+#    make plan              # the builds this branch needs, and why
+#    make build-affected    # make each of them
+#    make tests-affected    # run the tests of each platform to test
+#    make plan BASE=v1.0.0  # compare against something other than origin/main
+#    make plan FILES="a.c b.h"  # as if only these files had changed
+#    make plan ALL=y        # as if everything had changed
+#    make plan SCOPE=base   # only the base platforms (see plan.py --help)
+#    make plan JSON=y       # the plan as JSON (plan.py --schema describes it)
+# @param arguments of plan.py describing the project: its platforms, the base
+#    ones and their variants, and the rules for files only the project can
+#    place (see plan.py --help)
+# @example $(call ci, plan, --platforms qemu zcu104 --fallback 'src/{arch}/**=build')
+#
+# plan.py asks the build system about each build through the platform-info
+# rule below, which prints what these variables hold for the platform in
+# PLATFORM. A project that names them differently sets them:
+#    plan_arch         its architecture (default: ARCH)
+#    plan_src_dirs     the folders its sources are taken from (default: src_dirs)
+# How one platform is built and tested, as arguments to make besides PLATFORM:
+#    plan_build_args   to build it, as VARIABLE=VALUE; part of every build of
+#                      the plan
+#    plan_tests_args   to run its tests on an emulator (default: tests)
+#    plan_boards_args  to run its tests on a physical board; boards are left
+#                      out while this is empty
+
+plan_script:=$(ci_dir)/plan.py
+BASE?=origin/main
+SCOPE?=all
+plan_arch?=$(ARCH)
+plan_src_dirs?=$(src_dirs)
+plan_tests_args?=tests
+plan_change=$(if $(ALL),--all,$(if $(FILES),--files $(FILES),--base $(BASE))) \
+	--scope $(SCOPE)
+plan_cmd=$(plan_script) $(_plan_args) --build-args $(plan_build_args) $(plan_change)
+
+platform-info:
+	@echo arch=$(plan_arch)
+	@echo src_dirs=$(patsubst $(cur_dir)/%,%,$(abspath $(plan_src_dirs)))
+	@echo makefiles=$(patsubst $(cur_dir)/%,%,$(abspath $(MAKEFILE_LIST)))
+
+plan:
+	@$(plan_cmd) $(if $(JSON),--json)
+
+# Runs one make for each line of a list and goes on after a failure, to
+# report them all. A line is a platform and the variables it is built with.
+# @param what is being done
+# @param which list of the plan
+# @param the make arguments
+define plan_for_each
+	@list=$$($(plan_cmd) --list $2) || exit 1; \
+	echo "$$list" | { failed=0; \
+	while read -r platform vars; do \
+		[ -n "$$platform" ] || continue; \
+		echo "== $1 $$platform $$vars"; \
+		$(MAKE) --no-print-directory PLATFORM=$$platform $3 $$vars \
+			|| { failed=$$((failed + 1)); echo "== FAILED $$platform $$vars"; }; \
+	done; \
+	if [ $$failed -ne 0 ]; then echo "$1 failed $$failed times"; exit 1; fi; }
+endef
+
+build-affected:
+	$(call plan_for_each,build,builds,)
+
+tests-affected:
+	$(call plan_for_each,tests,emulators,$(plan_tests_args))
+	$(if $(strip $(plan_boards_args)),$(call plan_for_each,tests,boards,$(plan_boards_args)))
+
+.PHONY: plan build-affected tests-affected platform-info
+non_build_targets+=plan build-affected tests-affected platform-info
+
+define plan
+_plan_args:=$1
+endef
+
+#############################################################################
+
 ci=$(eval $(call $1, $2, $3, $4, $5, $6, $7, $8, $9))

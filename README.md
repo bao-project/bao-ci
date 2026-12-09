@@ -28,6 +28,10 @@ The following checks are provided:
 - misra: MISRA C checking
 - asmfmt: assembly formatting
 
+Besides the checks, the *plan* rule works out which platforms a change has to
+be built and tested on (see [Building and testing only what
+changed](#building-and-testing-only-what-changed)).
+
 ## Setting up CI in a repository
 
 To make use of the facilities provided by this repository, first add it as a
@@ -100,6 +104,84 @@ For example, for a repo composed of a mix of C an Python sources:
 ```
 ci: license pylint format-check tidy cppcheck misra
 ```
+
+### Building and testing only what changed
+
+For a project built for many platforms, the *plan* rule tells which of them a
+change touches, so that only those are built and tested, on a developer's
+machine and in the CI pipeline alike:
+
+```
+make plan              # the builds this branch needs, and why
+make build-affected    # make each of them
+make tests-affected    # run the tests of each platform to test
+make plan BASE=v1.0.0  # compare against something other than origin/main
+```
+
+The change is the set of files that differ from `BASE`, uncommitted ones
+included. [plan.py](plan.py) places each file by asking the project's own
+build system what each platform is built from, so there is no list of paths
+to keep up to date. A file it cannot place selects every platform. The
+approach follows Zephyr's `scripts/ci/test_plan.py`.
+
+The build system is asked through the `platform-info` rule, which
+[ci.mk](ci.mk) provides. For the platform in `PLATFORM` it prints the
+architecture, the folders the sources are taken from and the makefiles read,
+from the variables `ARCH`, `src_dirs` and `MAKEFILE_LIST`. A project that
+names the first two differently sets `plan_arch` and `plan_src_dirs`.
+
+The project instantiates the rule with its platforms and the rules for the
+files only it can place, such as its tests:
+
+```make
+plan_build_args:=CONFIG=null
+
+$(call ci, plan, \
+	--platforms qemu-aarch64-virt zcu104 \
+	--rule 'tests/envs/{platform}.yaml=tests' \
+	--rule 'tests/**=tests' \
+	--fallback 'src/arch/{arch}/**=build' \
+	--tested 'tests/envs/{platform}.yaml')
+```
+
+`plan_build_args` holds what a build needs besides `PLATFORM`. A project
+with many platforms can name a few as its base ones, with the variants each
+is built in:
+
+```make
+	--variants 'qemu-aarch64-virt: GIC_VERSION=GICV2|GICV3 CROSS_COMPILE=|clang'
+```
+
+`make plan SCOPE=base` then keeps to those, one build per combination, which
+suits a pull request. Without it the plan has every platform the change
+touches, and `ALL=y` every platform there is, which suit a nightly run.
+
+A workflow gets the same plan as JSON with `JSON=y`, to lay out its jobs.
+The format has a version and a JSON Schema, printed by `plan.py --schema`.
+
+This repository has that workflow, [build.yml](.github/workflows/build.yml),
+for a project to call from its own, which only sets the triggers:
+
+```yaml
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+
+jobs:
+  build:
+    uses: bao-project/bao-ci/.github/workflows/build.yml@main
+```
+
+It runs one job for each build of the plan and a last one, `builds`, that
+passes when all of them did, which is the check for a branch protection rule
+to require. A pull request builds the base platforms it touches; one with the
+label `build:all`, a scheduled run and a manual run build every platform.
+The workflow is taken from the branch named after the `@`, and `plan.py`
+from the project's `ci` submodule: the version of the plan's format is what
+keeps the two in step, and the workflow stops when it does not know it.
+`plan.py --help` describes the rules and the remaining options, and
+[ci.mk](ci.mk) the variables that say how one platform is built and tested.
 
 ## Using the Docker Container
 

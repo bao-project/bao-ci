@@ -1,0 +1,102 @@
+name: Build what a change touches
+
+# For a project that instantiates the plan rule of ci.mk and has this
+# repository as its "ci" submodule. The project's own workflow sets the
+# triggers and calls this one:
+#
+#   jobs:
+#     build:
+#       uses: bao-project/bao-ci/.github/workflows/build.yml@main
+#
+# What is built depends on what started the caller:
+#   - a pull request: the base platforms its changes touch, in each variant;
+#   - a pull request with the label of the "full-label" input, a scheduled
+#     run and a manual run: every platform, the base ones in each variant.
+#     The label counts from the next run on: a push, or a re-run;
+#   - a push: every base platform, in each variant.
+# The platforms, their variants and what a change touches come from "make
+# plan" (see ci.mk and plan.py).
+
+on:
+  workflow_call:
+    inputs:
+      full-label:
+        description: Label that makes a pull request build every platform
+        type: string
+        default: build:all
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      builds: ${{ steps.plan.outputs.builds }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          LABELS: repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/labels
+          FULL: ${{ inputs.full-label }}
+          BASE: origin/${{ github.base_ref }}
+        run: |
+          case "$EVENT" in
+            pull_request)
+              # asked now and not taken from the event, which a re-run repeats
+              labels=$(gh api "$LABELS" --jq '.[].name')
+              if grep -qxF "$FULL" <<< "$labels"; then what="ALL=y"
+              else what="BASE=$BASE SCOPE=base"; fi ;;
+            push) what="ALL=y SCOPE=base" ;;
+            *) what="ALL=y" ;;
+          esac
+          make -s plan $what
+          plan=$(make -s plan $what JSON=y)
+          if [ "$(jq .version <<< "$plan")" != 1 ]; then
+            echo "this workflow reads version 1 of the plan"; exit 1
+          fi
+          echo "builds=$(jq -c .builds <<< "$plan")" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.builds != '[]'
+    runs-on: ubuntu-latest
+    name: build ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.builds) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - id: vars
+        env:
+          VARS: ${{ toJSON(matrix.vars) }}
+        run: >
+          echo "args=$(jq -r 'to_entries | map("\(.key)=\(.value)") | join(" ")' <<< "$VARS")"
+          >> "$GITHUB_OUTPUT"
+      - uses: ./ci/.github/actions/container-run
+        with:
+          run: make PLATFORM=${{ matrix.platform }} ${{ steps.vars.outputs.args }}
+
+  # The one check a branch protection rule can require: the builds change
+  # with every plan.
+  builds:
+    needs: [ plan, build ]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          PLAN: ${{ needs.plan.result }}
+          BUILD: ${{ needs.build.result }}
+        run: |
+          echo "plan: $PLAN, build: $BUILD"
+          [ "$PLAN" = success ] && { [ "$BUILD" = success ] || [ "$BUILD" = skipped ]; }

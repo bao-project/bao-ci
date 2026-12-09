@@ -158,6 +158,28 @@ touches, and `ALL=y` every platform there is, which suit a nightly run.
 
 A workflow gets the same plan as JSON with `JSON=y`, to lay out its jobs.
 The format has a version and a JSON Schema, printed by `plan.py --schema`.
+
+This repository has that workflow, [build.yml](.github/workflows/build.yml),
+for a project to call from its own, which only sets the triggers:
+
+```yaml
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+
+jobs:
+  build:
+    uses: bao-project/bao-ci/.github/workflows/build.yml@main
+```
+
+It runs one job for each build of the plan and a last one, `builds`, that
+passes when all of them did, which is the check for a branch protection rule
+to require. A pull request builds the base platforms it touches; one with the
+label `build:all`, a scheduled run and a manual run build every platform.
+The workflow is taken from the branch named after the `@`, and `plan.py`
+from the project's `ci` submodule: the version of the plan's format is what
+keeps the two in step, and the workflow stops when it does not know it.
 `plan.py --help` describes the rules and the remaining options, and
 [ci.mk](ci.mk) the variables that say how one platform is built and tested.
 

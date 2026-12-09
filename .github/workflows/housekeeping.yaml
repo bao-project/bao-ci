@@ -1,0 +1,33 @@
+name: Housekeeping
+
+# Reusable workflow that runs housekeeping.py on the repository that calls it. The calling workflow
+# sets the triggers and grants the token its permissions. See the README.
+on:
+  workflow_call:
+    inputs:
+      jobs:
+        description: The housekeeping jobs to run, in order
+        type: string
+        default: guard assign gate signoff labels stale
+      enforce_since:
+        description: The guard only looks at review conversations opened from this date on
+        type: string
+        default: ""
+      dry_run:
+        description: Only report what would be done
+        type: boolean
+        default: false
+
+jobs:
+
+  housekeeping:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: bao-project/bao-ci
+      - run: ./housekeeping.py ${{ inputs.jobs }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENFORCE_SINCE: ${{ inputs.enforce_since }}
+          DRY_RUN: ${{ inputs.dry_run }}

@@ -187,3 +187,79 @@ language projects by copying it to the *.github/workflows* directory, and
 adapting it to the repo's specific needs (e.g. target platform matrix). You
 should settup any GitHub setting for your repository's Github Actions CI
 pipeline according to the project's guidelines.
+
+---
+
+## Housekeeping
+
+Some rules of the project's contribution guidelines are not enforced by GitHub.
+The [housekeeping script](housekeeping.py) takes care of them by sweeping the
+pull requests, issues and discussions of a repository. Each of its jobs can be
+enabled separately:
+
+- `guard`: reopens review conversations resolved by somebody other than the
+reviewer who opened them or an assignee of the pull request;
+- `assign`: gives an assignee to the pull requests that have none, picked among
+the code owners and reviewers of the pull request;
+- `gate`: sets the `ready-to-merge` status of a pull request, which only
+succeeds with a maintainer assigned, the approval of a maintainer, and no open
+pull request named in a "Depends on #N" line of its description;
+- `signoff`: sets the `sign-off` status of a pull request, which fails if one
+of its commits is not signed off by its own author;
+- `labels`: adds the `waiting on author` or `waiting on review` label,
+depending on who wrote last;
+- `stale`: warns on what has been waiting on its author for 60 days, and closes
+it 30 days later if there is still no reply.
+
+A maintainer is anybody with write access to the repository. To have the
+statuses block a merge, add them to the required status checks of the branch
+protection rules.
+
+To set it up in a repository, add the following workflow to it. It calls the
+[reusable workflow](.github/workflows/housekeeping.yaml) in this repo, so there
+is nothing else to copy and no submodule involved:
+
+```yaml
+name: Housekeeping
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  pull_request_target:
+    types: [opened, reopened, ready_for_review, synchronize, edited, assigned,
+      unassigned]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only report what would be done
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+  discussions: write
+  statuses: write
+
+concurrency: housekeeping
+
+jobs:
+  housekeeping:
+    uses: bao-project/bao-ci/.github/workflows/housekeeping.yaml@main
+    with:
+      enforce_since: "2026-12-09"
+      dry_run: ${{ inputs.dry_run || false }}
+```
+
+The schedule is needed because some of what is checked has no workflow trigger
+(e.g., resolving a review conversation). The pull request events only make it
+react sooner. They use `pull_request_target` so that the token can write on
+pull requests from forks, which is safe because the code that runs is always
+the one in this repo, never the one in the pull request.
+
+You can try the script locally. It only prints what it would do:
+
+```bash
+GITHUB_REPOSITORY=bao-project/<repo> DRY_RUN=true ./housekeeping.py guard gate
+```
